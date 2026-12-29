@@ -183,6 +183,48 @@ def test_create_client_exception():
             oos_tools.create_client('cn-test')
         assert 'fail' in str(e.value)
 
+@pytest.fixture
+def polling_client():
+    with patch.object(oos_tools, 'create_client') as create_client, patch('time.sleep'):
+        client = create_client.return_value
+        client.start_execution.return_value.body.execution.execution_id = 'exec-1'
+        yield client
+
+
+def test_start_execution_sync_retries_only_status_checks(polling_client):
+    running = MagicMock()
+    running.body.executions = [MagicMock(status='Running')]
+    success = MagicMock()
+    success.body.executions = [MagicMock(status='Success')]
+    polling_client.list_executions.side_effect = [
+        running, ConnectionResetError(), running, TimeoutError(), TimeoutError(), success
+    ]
+
+    result = oos_tools._start_execution_sync('cn-test', 'tpl', {})
+
+    assert result is success.body
+    polling_client.start_execution.assert_called_once()
+    for call in polling_client.list_executions.call_args_list:
+        assert call.args[0].execution_id == 'exec-1'
+
+
+@pytest.mark.parametrize('empty_response', [False, True])
+def test_start_execution_sync_keeps_id_when_status_unavailable(polling_client, empty_response):
+    if empty_response:
+        polling_client.list_executions.return_value.body.executions = []
+    else:
+        polling_client.list_executions.side_effect = ConnectionResetError()
+
+    result = oos_tools._start_execution_sync('cn-test', 'tpl', {})
+
+    polling_client.start_execution.assert_called_once()
+    assert polling_client.list_executions.call_count == 3
+    execution = result.executions[0]
+    assert execution.execution_id == 'exec-1'
+    assert execution.status == 'Unknown'
+    assert 'do not start' in execution.status_message.lower()
+
+
 def test_start_execution_sync_failed():
     # FakeClient 返回 status==FAILED
     class FakeExecution:
