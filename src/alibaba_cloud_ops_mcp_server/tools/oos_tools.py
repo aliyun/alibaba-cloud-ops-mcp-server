@@ -32,13 +32,30 @@ def _start_execution_sync(region_id: str, template_name: str, parameters: dict):
     start_execution_resp = client.start_execution(start_execution_request)
     execution_id = start_execution_resp.body.execution.execution_id
 
+    poll_failures = 0
     while True:
         list_executions_request = oos_20190601_models.ListExecutionsRequest(
             region_id=region_id,
             execution_id=execution_id
         )
-        list_executions_resp = client.list_executions(list_executions_request)
-        status = list_executions_resp.body.executions[0].status
+        try:
+            list_executions_resp = client.list_executions(list_executions_request)
+            status = list_executions_resp.body.executions[0].status
+        except Exception:
+            # Only retry the read. Starting the execution again can duplicate resources.
+            poll_failures += 1
+            if poll_failures >= 3:
+                execution = oos_20190601_models.ListExecutionsResponseBodyExecutions(
+                    execution_id=execution_id,
+                    status='Unknown',
+                    status_message='The OOS execution has already started. Do not start it again. '
+                                   'Check its status with ListExecutions using the execution ID.'
+                )
+                return oos_20190601_models.ListExecutionsResponseBody(executions=[execution])
+            time.sleep(1)
+            continue
+
+        poll_failures = 0
         if status == FAILED:
             status_message = list_executions_resp.body.executions[0].status_message
             raise exception.OOSExecutionFailed(reason=status_message)
